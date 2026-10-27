@@ -59,7 +59,7 @@ export default class DesktopSmoke extends RationalWeather {
             check(!this._scene.animating, 'background animated while menu was closed');
             const count = this._service.engine.usage();
             this._indicator.menu.open();
-            this._calendar.emit('clicked');
+            this._calendar.emit('clicked', 1);
             check(this._service.engine.usage() === count, 'opening UI consumed quota');
             for (const {weather, kind} of WEATHER_CASES) {
                 const previous = this._scene;

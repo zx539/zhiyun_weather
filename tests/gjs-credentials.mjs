@@ -13,10 +13,10 @@ moduleFile.replace_contents(new TextEncoder().encode(source), null, false, Gio.F
 const SESSION = '/org/freedesktop/secrets/collection/session';
 const LOGIN = '/org/freedesktop/secrets/collection/login';
 const DUMMY = 'dummy-weather-key-used-only-in-tests';
-let alias, collections, items, failStore, locked, unavailable, calls;
+let alias, collections, items, failStore, locked, unavailable, calls, refuseUnlock;
 function reset() {
     alias = SESSION; collections = [SESSION, LOGIN]; items = [];
-    failStore = false; locked = false; unavailable = false; calls = [];
+    failStore = false; locked = false; unavailable = false; calls = []; refuseUnlock = false;
 }
 function collection(path) {
     return {get_object_path: () => path, get_locked: () => locked};
@@ -30,8 +30,12 @@ function item(path, value) {
 const service = {
     get_collections: () => collections.map(collection),
     search(_schema, _attributes, _flags, _cancel, callback) { callback(service, {}); },
-    search_finish: () => items,
-    unlock(objects, _cancel, callback) { locked = false; callback(service, objects); },
+    search_finish: () => locked ? [] : items,
+    unlock(objects, _cancel, callback) {
+        calls.push({operation: 'unlock', targets: objects.map(object => object.get_object_path())});
+        if (!refuseUnlock) locked = false;
+        callback(service, objects);
+    },
     unlock_finish: result => [result.length, result],
     store(_schema, _attrs, path, _label, value, _cancel, callback) {
         calls.push({operation: 'store', target: path});
@@ -82,8 +86,28 @@ try {
             let error;
             try { await credentials.lookupKey(); } catch (caught) { error = caught; }
             check(error?.code === 'CREDENTIAL_LOCKED', 'locked keyring was treated as a missing API Key');
+            check(calls.length === 0, 'background lookup prompted to unlock the keyring');
             locked = false;
             check(await credentials.lookupKey() === DUMMY, 'unlock did not recover existing key');
+        }],
+        ['explicit unlock recovers the saved key after a locked login without saving again', async () => {
+            alias = LOGIN;
+            await credentials.storeKey(DUMMY);
+            locked = true; // A fresh login need not unlock the persistent collection.
+            check(await credentials.lookupKey(null, {unlock: true}) === DUMMY,
+                'saved API Key remains inaccessible after explicit unlock');
+            check(calls.filter(call => call.operation === 'store').length === 1,
+                'unlock saved the API Key again');
+            check(calls.some(call => call.operation === 'unlock' && call.targets.includes(LOGIN)),
+                'explicit lookup did not unlock the persistent collection');
+        }],
+        ['cancelled unlock preserves the saved key and reports the locked state', async () => {
+            alias = LOGIN; items = [item(LOGIN, DUMMY)]; locked = true; refuseUnlock = true;
+            let error;
+            try { await credentials.lookupKey(null, {unlock: true}); } catch (caught) { error = caught; }
+            check(error?.code === 'CREDENTIAL_LOCKED', 'cancelled unlock was treated as a missing API Key');
+            check(calls.some(call => call.operation === 'unlock'), 'unlock prompt was never requested');
+            check(items.length === 1 && items[0].value === DUMMY, 'cancelled unlock lost the saved key');
         }],
         ['failed save cannot report success', async () => {
             failStore = true;

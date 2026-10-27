@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test --test-isolation=none tests/*.test.mjs",
+    "test:keyring": "bash scripts/check-keyring.sh",
     "check": "bash scripts/check.sh",
     "smoke:desktop": "bash scripts/smoke-desktop.sh",
     "preview:weather": "gjs -m scripts/preview-weather.mjs",

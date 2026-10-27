@@ -28,9 +28,20 @@ const app = new Adw.Application({application_id: 'local.rationalweather.Settings
     flags: Gio.ApplicationFlags.NON_UNIQUE});
 app.connect('activate', () => {
     const window = new Adw.PreferencesWindow({application: app});
-    let stored = null;
+    let stored = 'previously-saved-test-key';
+    let locked = true;
+    let unlocks = 0;
     const credentials = {
-        lookupKey: async () => stored,
+        lookupKey: async (_cancel, {unlock = false} = {}) => {
+            if (unlock) { locked = false; unlocks++; }
+            if (locked) {
+                const error = new Error('locked');
+                error.code = 'CREDENTIAL_LOCKED';
+                error.safeMessage = '密钥环已锁定';
+                throw error;
+            }
+            return stored;
+        },
         storeKey: async key => { stored = key; return true; },
         clearKey: async () => { stored = null; return true; },
     };
@@ -45,6 +56,17 @@ app.connect('activate', () => {
                 const city = widgets.find(w => w instanceof Adw.EntryRow && w.title === '城市 adcode');
                 const key = widgets.find(w => w instanceof Adw.PasswordEntryRow);
                 check(city && key, 'configuration rows missing');
+                await idle();
+                const status = widgets.find(w => w instanceof Adw.ActionRow && w.title === '密钥环状态');
+                const unlock = widgets.find(w => w instanceof Gtk.Button && w.label === '解锁密钥环');
+                check(unlock && unlocks === 0, 'opening preferences must show the lock without prompting');
+                unlock.emit('clicked');
+                await idle();
+                check(unlocks === 1 && !locked, 'explicit keyring unlock was not requested');
+                check(status.subtitle.includes('已保存 Key') && key.text === '',
+                    'unlock did not recover the saved Key without re-entry');
+                check(unlock.label === '重新检查' && unlock.sensitive, 'unlock action did not reset');
+                check(settings.get_int('credential-revision') === 0, 'unlock changed the saved credential');
                 city.text = '110101';
                 city.emit('apply');
                 check(settings.get_string('city') === '110101', 'city apply failed');
@@ -71,7 +93,7 @@ app.connect('activate', () => {
                 budget.value = 4000;
                 check(settings.get_int('refresh-minutes') === 60, 'interval binding failed');
                 check(settings.get_int('monthly-budget') === 4000, 'budget binding failed');
-                print('GTK preferences smoke passed: real widgets, city validation, simulated credential save/delete, settings bindings.');
+                print('GTK preferences smoke passed: real widgets, city validation, keyring unlock, simulated credential save/delete, settings bindings.');
             } catch (error) { failure = error; } finally { window.close(); app.quit(); }
         })();
         return GLib.SOURCE_REMOVE;
