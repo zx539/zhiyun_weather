@@ -3,6 +3,7 @@ import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
+import {AMAP, TENCENT} from '../lib/providers.mjs';
 import {fillPreferencesWindow} from '../lib/preferences.js';
 
 function check(condition, message) { if (!condition) throw new Error(message); }
@@ -29,10 +30,14 @@ const app = new Adw.Application({application_id: 'local.rationalweather.Settings
 app.connect('activate', () => {
     const window = new Adw.PreferencesWindow({application: app});
     let stored = 'previously-saved-test-key';
+    let tencentKey = null;
     let locked = true;
     let unlocks = 0;
+    let automatic = false;
+    let requestedAddress;
     const credentials = {
-        lookupKey: async (_cancel, {unlock = false} = {}) => {
+        lookupKey: async (_cancel, {unlock = false} = {}, provider) => {
+            if (provider === TENCENT) return tencentKey;
             if (unlock) { locked = false; unlocks++; }
             if (locked) {
                 const error = new Error('locked');
@@ -42,10 +47,31 @@ app.connect('activate', () => {
             }
             return stored;
         },
-        storeKey: async key => { stored = key; return true; },
-        clearKey: async () => { stored = null; return true; },
+        storeKey: async (key, _cancel, provider) => {
+            if (provider === TENCENT) tencentKey = key;
+            else stored = key;
+            return true;
+        },
+        clearKey: async (_cancel, provider) => {
+            if (provider === TENCENT) tencentKey = null;
+            else stored = null;
+            return true;
+        },
+        hasAutomaticKey: provider => provider === AMAP && automatic,
+        enableAutomaticKey: async () => { automatic = true; },
+        useKeyring: async () => { automatic = false; },
     };
-    try { fillPreferencesWindow(window, settings, credentials); } catch (error) {
+    try {
+        fillPreferencesWindow(window, settings, credentials, async (address, key, _cancel, provider) => {
+            requestedAddress = address;
+            if (provider === TENCENT) {
+                check(key === tencentKey, 'Tencent lookup used the wrong Key');
+                return [{address: '北京市海淀区', adcode: '110108'}];
+            }
+            check(key === stored, 'search did not use the saved Key');
+            return [{address: '北京市朝阳区', adcode: '110105'}, {address: '长春市朝阳区', adcode: '220104'}];
+        });
+    } catch (error) {
         failure = error; app.quit(); return;
     }
     window.present();
@@ -66,13 +92,31 @@ app.connect('activate', () => {
                 check(status.subtitle.includes('已保存 Key') && key.text === '',
                     'unlock did not recover the saved Key without re-entry');
                 check(unlock.label === '重新检查' && unlock.sensitive, 'unlock action did not reset');
-                check(settings.get_int('credential-revision') === 0, 'unlock changed the saved credential');
+                check(settings.get_int('credential-revision') === 1, 'unlock should request a weather refresh');
                 city.text = '110101';
                 city.emit('apply');
                 check(settings.get_string('city') === '110101', 'city apply failed');
                 city.text = 'bad-code';
                 city.emit('apply');
                 check(settings.get_string('city') === '110101', 'invalid city accepted');
+                const address = widgets.find(w => w instanceof Adw.EntryRow && w.title === '搜索地址');
+                address.text = '朝阳区';
+                address.emit('entry-activated');
+                await idle();
+                check(requestedAddress === '朝阳区', 'address lookup was not submitted');
+                check(settings.get_string('city') === '110101', 'lookup changed location before user selection');
+                const candidates = descendants(window).filter(w => w instanceof Gtk.Button && w.label === '使用');
+                check(candidates.length === 2, 'search did not present both candidates');
+                candidates[1].emit('clicked');
+                check(city.text === '220104' && settings.get_string('city') === '220104', 'selection did not fill and save the adcode');
+                const automaticMode = widgets.find(w => w instanceof Gtk.Button && w.label === '启用免解锁');
+                automaticMode.emit('clicked');
+                await idle();
+                check(automatic && automaticMode.label === '改用密钥环' && status.subtitle.includes('已启用免解锁'),
+                    'preferences did not switch to the login-independent credential');
+                automaticMode.emit('clicked');
+                await idle();
+                check(!automatic, 'preferences could not restore keyring mode');
                 const save = widgets.find(w => w instanceof Gtk.Button && w.label === '保存');
                 const remove = widgets.find(w => w instanceof Gtk.Button && w.label === '删除');
                 check(save && remove, 'credential actions missing');
@@ -81,19 +125,37 @@ app.connect('activate', () => {
                 await idle();
                 check(stored === '0123456789abcdef0123456789abcdef', 'credential save failed');
                 check(key.text === '', 'credential field not cleared');
-                check(settings.get_int('credential-revision') === 1, 'credential revision not notified');
+                check(settings.get_int('credential-revision') === 4, 'credential revision not notified');
                 remove.emit('clicked');
                 await idle();
                 check(stored === null, 'credential deletion failed');
-                check(settings.get_int('credential-revision') === 2, 'credential deletion not notified');
+                check(settings.get_int('credential-revision') === 5, 'credential deletion not notified');
+                const tencentInput = widgets.find(w => w instanceof Adw.PasswordEntryRow && w.title === '输入或替换腾讯 Key');
+                const saveTencent = widgets.find(w => w instanceof Gtk.Button && w.label === '保存腾讯 Key');
+                tencentInput.text = 'AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF';
+                saveTencent.emit('clicked');
+                await idle();
+                check(tencentKey === 'AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-FFFFF' && !stored && !tencentInput.text,
+                    'Tencent credential not saved independently');
+                address.text = '海淀区';
+                address.emit('entry-activated');
+                await idle();
+                const tencentResult = descendants(window).find(w => w instanceof Gtk.Button && w.label === '使用');
+                check(tencentResult && requestedAddress === '海淀区', 'Tencent-only address search missing');
+                tencentResult.emit('clicked');
+                check(city.text === '110108' && settings.get_string('city') === '110108', 'Tencent location selection failed');
                 const interval = widgets.find(w => w instanceof Adw.SpinRow && w.title === '自动刷新间隔');
                 const budget = widgets.find(w => w instanceof Adw.SpinRow && w.title === '自然月本地请求预算');
+                const quota = widgets.find(w => w instanceof Adw.ActionRow && w.title === '腾讯天气个人开发者免费配额');
+                const sourceLink = quota && descendants(quota).find(w => w instanceof Gtk.LinkButton);
+                check(quota?.subtitle.includes('6,000') && sourceLink?.uri === 'https://lbs.qq.com/dev/console/quotaImprove',
+                    'Tencent daily quota or official reference is missing');
                 check(interval.value === 30 && budget.value === 4500, 'settings defaults not bound');
                 interval.value = 60;
                 budget.value = 4000;
                 check(settings.get_int('refresh-minutes') === 60, 'interval binding failed');
                 check(settings.get_int('monthly-budget') === 4000, 'budget binding failed');
-                print('GTK preferences smoke passed: real widgets, city validation, keyring unlock, simulated credential save/delete, settings bindings.');
+                print('GTK preferences smoke passed: address search/selection, manual adcode validation, credential modes, simulated save/delete and settings bindings.');
             } catch (error) { failure = error; } finally { window.close(); app.quit(); }
         })();
         return GLib.SOURCE_REMOVE;

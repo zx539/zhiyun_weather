@@ -3,7 +3,8 @@ import test from 'node:test';
 import {WeatherEngine, HOUR, MINUTE, freshState, readState, parseWeather,
     reportTimestamp, monthKey, liveStatus, validForecast} from '../lib/core.mjs';
 import {RefreshSchedule} from '../lib/schedule.mjs';
-import {CITY, NOW, liveResponse, forecastResponse} from './fixtures.mjs';
+import {CITY, NOW, liveResponse, forecastResponse, tencentResponse} from './fixtures.mjs';
+import {AMAP, TENCENT} from '../lib/providers.mjs';
 
 function harness(options = {}) {
     let clock = NOW;
@@ -11,12 +12,13 @@ function harness(options = {}) {
     const saves = [];
     const engine = new WeatherEngine({state: options.state ?? null,
         now: () => clock, changed: () => {},
-        lookupKey: options.lookupKey ?? (async () => 'test-credential-not-for-network'),
+        lookupKey: options.lookupKey ?? (async provider => provider === AMAP ? 'test-credential-not-for-network' : null),
         sleep: async ms => { clock += ms; },
         save: options.save ?? (state => saves.push(structuredClone(state))),
-        fetch: async (kind, city) => {
-            calls.push({kind, city, at: clock, reserved: engine.usage()});
-            if (options.fetch) return options.fetch(kind, city);
+        fetch: async (kind, city, key, provider) => {
+            calls.push({kind, city, key, provider, at: clock, reserved: engine.usage()});
+            if (options.fetch) return options.fetch(kind, city, key, provider);
+            if (provider === TENCENT) return tencentResponse(kind, city);
             return kind === 'live' ? liveResponse(city) : forecastResponse(city);
         },
     });
@@ -32,7 +34,7 @@ test('parses documented live and four-day forecast contracts, including normaliz
     const state = freshState();
     state.city = CITY;
     state.live = {value: live, fetchedAt: NOW};
-    assert.deepEqual(readState(state).live, state.live);
+    assert.deepEqual(readState(state).live, {...state.live, provider: AMAP});
     assert.throws(() => parseWeather({status: '0', infocode: '10001'}, 'live', CITY), /Key/);
     assert.throws(() => parseWeather(liveResponse(), 'live', '310101'), /adcode/);
     const missing = liveResponse();
@@ -138,6 +140,7 @@ test('disable discards pending responses and emits no follow-up request', async 
     const {engine, calls} = harness({fetch: () => new Promise(resolve => { release = resolve; })});
     const task = engine.refresh();
     await Promise.resolve();
+    await Promise.resolve();
     engine.stop();
     release(liveResponse());
     await task;
@@ -190,6 +193,7 @@ test('cancel clears the loading notice and discards pending work without forgett
     const {engine, calls} = harness({fetch: () => new Promise(resolve => { release = resolve; })});
     const task = engine.refresh();
     await Promise.resolve();
+    await Promise.resolve();
     assert.equal(engine.message, '正在更新…');
     engine.cancel();
     release(liveResponse());
@@ -213,4 +217,63 @@ test('budget and cooldown notices expire when their blocking conditions disappea
     assert.match(h.engine.displayMessage, /60 秒/);
     h.advance(MINUTE);
     assert.equal(h.engine.displayMessage, '');
+});
+
+test('Amap and Tencent alternate entire refreshes, sharing quota and persisting the next turn', async () => {
+    const lookupKey = async provider => `test-only-${provider}`;
+    const h = harness({lookupKey});
+    assert.equal(await h.engine.refresh('startup'), true);
+    assert.equal(await h.engine.refresh('resume'), true);
+    assert.deepEqual(h.calls.map(({kind, provider, key}) => [kind, provider, key]), [
+        ['live', AMAP, 'test-only-amap'], ['forecast', AMAP, 'test-only-amap'],
+        ['live', TENCENT, 'test-only-tencent'], ['forecast', TENCENT, 'test-only-tencent'],
+    ]);
+    assert.equal(h.engine.state.live.value.temperature, 17);
+    assert.equal(h.engine.state.forecast.value.casts[0].nighttemp, 9);
+    const restored = harness({lookupKey, state: h.saves.at(-1)});
+    assert.equal(restored.engine.state.live.provider, TENCENT);
+    assert.equal(restored.engine.usage(), 4);
+    await restored.engine.refresh();
+    assert.deepEqual(restored.calls.map(call => call.provider), [AMAP, AMAP]);
+    assert.equal(restored.engine.usage(), 6);
+});
+
+test('Tencent-only mode skips an inaccessible Amap key without spending quota on Amap', async () => {
+    const h = harness({lookupKey: async provider => {
+        if (provider === AMAP) throw new Error('locked');
+        return 'test-only-tencent';
+    }});
+    await h.engine.refresh('startup');
+    await h.engine.refresh('scheduled');
+    assert.equal(h.calls.length, 4);
+    assert.ok(h.calls.every(call => call.provider === TENCENT));
+    assert.equal(h.engine.usage(), 4);
+});
+
+test('failed Tencent requests consume their turn, keep earlier data and never query Amap in the same round', async () => {
+    const h = harness({lookupKey: async provider => `test-only-${provider}`, fetch: (kind, city, _key, provider) => {
+        if (provider === TENCENT && kind === 'forecast') return {status: 121, message: 'do not display'};
+        if (provider === TENCENT) return tencentResponse(kind, city);
+        return kind === 'live' ? liveResponse(city) : forecastResponse(city);
+    }});
+    await h.engine.refresh('startup');
+    await h.engine.refresh('scheduled');
+    assert.equal(h.engine.state.live.provider, TENCENT);
+    assert.equal(h.engine.state.forecast.provider, AMAP);
+    assert.match(h.engine.state.errors.forecast, /腾讯.*额度/);
+    assert.doesNotMatch(h.engine.state.errors.forecast, /do not display/);
+    assert.equal(h.engine.usage(), 4);
+    await h.engine.refresh('scheduled');
+    assert.deepEqual(h.calls.map(call => call.provider), [AMAP, AMAP, TENCENT, TENCENT, AMAP, AMAP]);
+});
+
+test('parses Tencent timestamps, four days, and weather data for the requested adcode only', () => {
+    const live = parseWeather(tencentResponse('live'), 'live', CITY, TENCENT);
+    assert.equal(live.reporttime, '2026-10-20 11:30:00');
+    assert.equal(live.humidity, 42);
+    assert.equal(liveStatus({value: live, fetchedAt: NOW}, NOW).hidden, false);
+    const forecast = parseWeather(tencentResponse('forecast'), 'forecast', CITY, TENCENT);
+    assert.deepEqual(forecast.casts.map(day => day.week), ['2', '3', '4', '5']);
+    assert.equal(forecast.casts[3].nightpower, '微风');
+    assert.throws(() => parseWeather(tencentResponse('live'), 'live', '310101', TENCENT), /adcode/);
 });

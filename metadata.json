@@ -1,9 +1,13 @@
 {
   "uuid": "rational-weather@local",
   "name": "知云天气",
-  "description": "高德实况与四天天气预报，顶栏和日历共享缓存，支持密钥环与请求预算。",
-  "shell-version": ["50"],
+  "description": "高德与腾讯交替刷新实况和四天天气预报，顶栏和日历共享缓存，支持密钥环与请求预算。",
+  "shell-version": [
+    "50",
+    "51"
+  ],
+  "session-modes": ["user", "unlock-dialog"],
   "settings-schema": "org.gnome.shell.extensions.rational-weather",
-  "version": 6,
-  "version-name": "0.3.2"
+  "version": 10,
+  "version-name": "0.3.6"
 }

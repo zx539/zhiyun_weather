@@ -40,7 +40,7 @@ export default class RationalWeather extends Extension {
         this._indicator.menu.addMenuItem(content);
         this._indicator.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._refreshItem = this._indicator.menu.addAction('刷新天气', () => void this._service.refresh());
-        this._indicator.menu.addAction('设置', () => this.openPreferences());
+        this._indicator.menu.addAction('修改定位与设置', () => this.openPreferences());
         this._indicator.menu.connect('open-state-changed', (_menu, open) => {
             this._render();
             this._scene?.setActive(open);
@@ -48,11 +48,20 @@ export default class RationalWeather extends Extension {
         Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
 
         this._installCalendar();
+        this._sessionSignal = Main.sessionMode.connect('updated', () => this._updateVisibility());
+        this._updateVisibility();
         this._service = new WeatherService(this._settings, () => this._render());
         this._signals = ['city', 'monthly-budget', 'refresh-minutes', 'credential-revision'].map(key =>
-            this._settings.connect(`changed::${key}`, () => this._service.configure()));
+            this._settings.connect(`changed::${key}`, () => this._service.configure(key)));
         this._service.start();
         this._render();
+    }
+
+    _updateVisibility() {
+        const visible = Main.sessionMode.currentMode !== 'unlock-dialog' && Main.sessionMode.allowSettings;
+        if (!visible) this._indicator.menu.close();
+        this._indicator.visible = visible;
+        if (this._calendar) this._calendar.visible = visible;
     }
 
     _installCalendar() {
@@ -98,6 +107,10 @@ export default class RationalWeather extends Extension {
     }
 
     disable() {
+        // Keep the service alive in unlock-dialog solely to track suspend/resume;
+        // the panel and calendar controls are hidden while the session is locked.
+        if (this._sessionSignal) Main.sessionMode.disconnect(this._sessionSignal);
+        this._sessionSignal = null;
         for (const id of this._signals ?? []) this._settings.disconnect(id);
         this._signals = null;
         this._service?.destroy();

@@ -80,6 +80,14 @@ export default class DesktopSmoke extends RationalWeather {
             check(texts(this._details).some(t => t.includes('历史缓存')), 'stale details warning missing');
             check(this._scene.appearance.kind === 'unknown', 'stale weather kept an active scene');
 
+            const service = this._service;
+            Main.sessionMode.pushMode('unlock-dialog');
+            try {
+                check(this._service === service, 'lock screen stopped suspend tracking');
+                check(!this._indicator.visible && !this._calendar.visible, 'weather controls shown on lock screen');
+            } finally { Main.sessionMode.popMode('unlock-dialog'); }
+            check(this._indicator.visible && this._calendar.visible, 'weather controls not restored after unlock');
+
             const child = Gio.Subprocess.new(['gjs', '-m', `${this.path}/tests/gtk-smoke.mjs`], Gio.SubprocessFlags.NONE);
             await new Promise((resolve, reject) => child.wait_check_async(null, (process, res) => {
                 try { process.wait_check_finish(res); resolve(); } catch (error) { reject(error); }
@@ -92,7 +100,7 @@ export default class DesktopSmoke extends RationalWeather {
             super.disable();
             check(original.get_parent() === parent, 'repeated enable/disable failed');
             result = {passed: true, checks: ['empty state', 'current weather', 'four-day forecast',
-                'calendar replacement', 'menu opens without requests', 'stale state', 'GTK settings',
+                'calendar replacement', 'menu opens without requests', 'stale state', 'GTK settings and address search', 'lock screen hides controls',
                 'all weather backgrounds', 'background stop/cleanup', 'calendar restore', 'repeated enable/disable']};
         } catch (error) {
             result = {passed: false, error: `${error.message}\n${error.stack}`};

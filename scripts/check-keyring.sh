@@ -14,7 +14,18 @@ if [[ "${1:-}" != --isolated ]]; then
 fi
 keyring_root=$2
 [[ "$keyring_root" == /tmp/zhiyun-keyring-* && "$XDG_DATA_HOME" == "$keyring_root/data" ]]
-unset GNOME_KEYRING_CONTROL
+unset GNOME_KEYRING_CONTROL CREDENTIALS_DIRECTORY
+if command -v oo7-daemon >/dev/null; then
+    oo7=$(command -v oo7-daemon)
+elif [[ -x /usr/libexec/oo7-daemon ]]; then
+    oo7=/usr/libexec/oo7-daemon
+else
+    command -v gnome-keyring-daemon >/dev/null || {
+        echo '需要 oo7-daemon 或 gnome-keyring-daemon。' >&2
+        exit 1
+    }
+    oo7=
+fi
 keyring_pid=
 stop_keyring() {
     if [[ -n "$keyring_pid" ]]; then
@@ -25,9 +36,16 @@ stop_keyring() {
 }
 trap stop_keyring EXIT
 start_keyring() {
-    gnome-keyring-daemon --foreground --components=secrets \
-        --control-directory="$keyring_root/control" "$@" \
-        >"$keyring_root/daemon.log" 2>&1 <<< 'dummy-keyring-password' &
+    local unlock=${1:-}
+    if [[ -n "$oo7" ]]; then
+        local args=()
+        [[ "$unlock" != --unlock ]] || args+=(--login)
+        "$oo7" "${args[@]}" >"$keyring_root/daemon.log" 2>&1 <<< 'dummy-keyring-password' &
+    else
+        gnome-keyring-daemon --foreground --components=secrets \
+            --control-directory="$keyring_root/control" "$@" \
+            >"$keyring_root/daemon.log" 2>&1 <<< 'dummy-keyring-password' &
+    fi
     keyring_pid=$!
     for attempt in {1..50}; do
         if gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
@@ -41,6 +59,7 @@ start_keyring() {
 }
 start_keyring --unlock
 gjs -m tests/gjs-keyring.mjs store
+gjs -m tests/gjs-keyring.mjs enable-automatic
 stop_keyring
 start_keyring
 gjs -m tests/gjs-keyring.mjs locked

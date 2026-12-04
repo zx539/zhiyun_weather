@@ -8,7 +8,8 @@ const [, sourceBytes] = sourceFile.load_contents(null);
 const directory = GLib.dir_make_tmp('zhiyun-credentials-test-XXXXXX');
 const moduleFile = Gio.File.new_for_path(`${directory}/secret.mjs`);
 const source = new TextDecoder().decode(sourceBytes).replace(
-    "import Secret from 'gi://Secret';", 'const Secret = globalThis.__secretMock;');
+    "import Secret from 'gi://Secret';", 'const Secret = globalThis.__secretMock;').replace('./providers.mjs',
+    sourceFile.get_parent().get_child('providers.mjs').get_uri());
 moduleFile.replace_contents(new TextEncoder().encode(source), null, false, Gio.FileCreateFlags.PRIVATE, null);
 const SESSION = '/org/freedesktop/secrets/collection/session';
 const LOGIN = '/org/freedesktop/secrets/collection/login';

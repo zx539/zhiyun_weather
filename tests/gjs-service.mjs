@@ -4,7 +4,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {WeatherService} from '../lib/service.js';
 import {monthKey, MINUTE} from '../lib/core.mjs';
-import {CITY, liveResponse, forecastResponse} from './fixtures.mjs';
+import {CITY, liveResponse, forecastResponse, tencentResponse} from './fixtures.mjs';
+import {AMAP, TENCENT} from '../lib/providers.mjs';
 
 function check(condition, message) { if (!condition) throw new Error(message); }
 const root = GLib.dir_make_tmp('rational-weather-service-XXXXXX');
@@ -16,11 +17,16 @@ settings.set_string('city', CITY);
 settings.set_int('monthly-budget', 4500);
 
 class TestService extends WeatherService {
-    async _lookupKey() { return 'isolated-test-key'; }
-    async _fetch(kind, city) {
+    _online() { return this.online ?? true; }
+    async _lookupKey(provider) {
+        if (this.keyError) throw this.keyError;
+        return provider === AMAP || this.twin ? `isolated-test-key-${provider}` : null;
+    }
+    async _fetch(kind, city, key, provider) {
         this.calls ??= [];
-        this.calls.push({kind, city});
+        this.calls.push({kind, city, key, provider});
         if (this.hold) return this.hold;
+        if (provider === TENCENT) return tencentResponse(kind, city);
         return kind === 'live' ? liveResponse(city) : forecastResponse(city);
     }
 }
@@ -82,10 +88,26 @@ try {
     check(restored.engine.usage() === 2, 'city switch reset budget');
     check(!restored.calls, 'configure triggered network');
 
+    const startup = makeService('startup');
+    startup.start();
+    startup.online = false;
+    await startup._tick();
+    check(!startup.calls && startup.engine.usage() === 0, 'offline startup consumed quota');
+    startup.online = true;
+    startup.keyError = Object.assign(new Error('locked'), {code: 'CREDENTIAL_LOCKED'});
+    await startup._tick();
+    check(!startup.calls && startup.engine.usage() === 0, 'locked credentials consumed quota');
+    startup.keyError = null;
+    await startup._tick();
+    check(startup.calls?.length === 2, 'startup did not refresh when the network and Key became ready');
+    await startup._tick();
+    check(startup.calls.length === 2, 'startup sent duplicate refreshes');
+
     const suspended = makeService('suspend');
     let release;
     suspended.hold = new Promise(resolve => { release = resolve; });
     const request = suspended.refresh();
+    await Promise.resolve();
     await Promise.resolve();
     check(suspended.calls.length === 1, 'pending request not dispatched');
     suspended._setSuspended(true);
@@ -102,6 +124,48 @@ try {
         'resume did not wait a full interval');
     check(suspended.engine.usage() === 1, 'cancelled request lost quota accounting');
 
+    const longSleep = makeService('long-sleep');
+    longSleep._setSuspended(true, 1000, 500);
+    longSleep._setSuspended(false, 1000 + 15 * MINUTE - 1, 500);
+    await longSleep._tick(Date.now(), 500, 1000 + 15 * MINUTE - 1);
+    check(!longSleep.calls, 'sleep less than 15 minutes triggered a request');
+    longSleep._setSuspended(true, 1000, 500);
+    longSleep._setSuspended(false, 1000 + 15 * MINUTE + 100, 600);
+    await longSleep._tick(Date.now(), 600, 1000 + 15 * MINUTE + 100);
+    check(longSleep.calls?.length === 2, 'sleep for exactly 15 minutes did not refresh');
+    longSleep._setSuspended(false);
+    await longSleep._tick(Date.now(), 600, 1000 + 15 * MINUTE + 100);
+    check(longSleep.calls.length === 2, 'duplicate wake sent another refresh');
+
+    const missedSignal = makeService('missed-signal');
+    const wall = Date.now();
+    const mono = GLib.get_monotonic_time() / 1000;
+    await missedSignal._tick(wall, mono, mono + 1000);
+    await missedSignal._tick(wall + 30 * MINUTE, mono + 1000, mono + 2000);
+    check(!missedSignal.calls, 'a wall-clock change looked like a resume');
+    await missedSignal._tick(wall + 45 * MINUTE + 1000, mono + 2000, mono + 3000 + 15 * MINUTE);
+    check(missedSignal.calls?.length === 2, 'missed logind signal prevented resume refresh');
+
+    settings.set_string('city', '110101');
+    startup.configure('city');
+    check(startup.engine.state.live === null, 'old location weather not invalidated');
+    await startup._tick();
+    check(startup.calls.length === 4 && startup.calls.slice(2).every(call => call.city === '110101'),
+        'new location did not refresh with the new adcode');
+
+    const dual = makeService('dual');
+    dual.twin = true;
+    await dual.refresh('startup');
+    check(dual.calls.map(call => call.provider).join() === 'amap,amap', 'initial round should be Amap');
+    dual.destroy();
+    const dualRestart = makeService('dual');
+    dualRestart.twin = true;
+    dualRestart.start();
+    await dualRestart._tick();
+    check(dualRestart.calls.map(call => call.provider).join() === 'tencent,tencent', 'startup did not resume rotation');
+    check(dualRestart.engine.state.live?.provider === TENCENT && dualRestart.engine.usage() === 4,
+        'Tencent results or shared quota were not persisted');
+
     const corruptDirectory = `${root}/corrupt`;
     GLib.mkdir_with_parents(corruptDirectory, 0o700);
     const corruptFile = Gio.File.new_for_path(`${corruptDirectory}/state.json`);
@@ -111,7 +175,7 @@ try {
     check(Boolean(corrupt.fatal), 'corrupt ledger not blocked');
     await corrupt.refresh();
     check(!corrupt.calls, 'corrupt ledger permitted a request');
-    print('GJS service passed: actual persistence, restart, cooldown, usage mirror, city change, suspend/resume and damaged ledger. No real API or keyring calls.');
+    print('GJS service passed: actual persistence, startup/retry, cooldown, city changes, 15-minute suspend threshold, missed signal and damaged ledger. No real API or keyring calls.');
 } finally {
     for (const service of services) service.destroy();
     removeTree(Gio.File.new_for_path(root));
