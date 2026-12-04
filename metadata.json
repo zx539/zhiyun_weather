@@ -8,6 +8,6 @@
   ],
   "session-modes": ["user", "unlock-dialog"],
   "settings-schema": "org.gnome.shell.extensions.rational-weather",
-  "version": 10,
-  "version-name": "0.3.6"
+  "version": 11,
+  "version-name": "0.3.7"
 }

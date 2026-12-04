@@ -3,7 +3,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import {WeatherService} from '../lib/service.js';
-import {monthKey, MINUTE} from '../lib/core.mjs';
+import {chinaDate, monthKey, MINUTE} from '../lib/core.mjs';
 import {CITY, liveResponse, forecastResponse, tencentResponse} from './fixtures.mjs';
 import {AMAP, TENCENT} from '../lib/providers.mjs';
 
@@ -58,7 +58,8 @@ try {
     await service.refresh();
     check(service.calls.length === 2, 'full refresh did not issue two calls');
     check(service.engine.usage() === 2, 'service usage is incorrect');
-    check(settings.get_int('usage-count') === 2, 'usage settings mirror did not update');
+    const summary = () => settings.get_value('usage-summary').deep_unpack();
+    check(summary().slice(2).join() === '2,2,0,0', 'usage settings mirror did not update');
     const deadlineAfterRequest = service.schedule.deadline;
     await service.refresh();
     check(service.calls.length === 2, 'cooldown sent more requests');
@@ -76,11 +77,9 @@ try {
     check(restored.engine.state.live?.value.temperature === 18, 'cached weather not restored');
     check(!restored.calls, 'restart triggered network');
     // A stale mirror must update even if no request is sent in the new month.
-    settings.set_string('usage-month', '2000-01');
-    settings.set_int('usage-count', 4000);
+    settings.set_value('usage-summary', new GLib.Variant('(ssxxxx)', ['2000-01', '2000-01-01', 4000, 3888, 112, 0]));
     restored._syncUsage();
-    check(settings.get_string('usage-month') === monthKey(Date.now()), 'usage month stayed stale');
-    check(settings.get_int('usage-count') === 2, 'usage count stayed stale');
+    check(summary().join() === `${monthKey(Date.now())},${chinaDate(Date.now())},2,2,0,0`, 'usage mirror stayed stale');
 
     settings.set_string('city', '310101');
     restored.configure();
@@ -139,7 +138,8 @@ try {
 
     const missedSignal = makeService('missed-signal');
     const wall = Date.now();
-    const mono = GLib.get_monotonic_time() / 1000;
+    // Whole milliseconds keep this exact 15-minute threshold fixture deterministic.
+    const mono = Math.floor(GLib.get_monotonic_time() / 1000);
     await missedSignal._tick(wall, mono, mono + 1000);
     await missedSignal._tick(wall + 30 * MINUTE, mono + 1000, mono + 2000);
     check(!missedSignal.calls, 'a wall-clock change looked like a resume');
@@ -165,6 +165,18 @@ try {
     check(dualRestart.calls.map(call => call.provider).join() === 'tencent,tencent', 'startup did not resume rotation');
     check(dualRestart.engine.state.live?.provider === TENCENT && dualRestart.engine.usage() === 4,
         'Tencent results or shared quota were not persisted');
+
+    check(summary().slice(2).join() === '4,2,2,0', 'dual usage not mirrored separately');
+
+    const legacy = makeService('legacy');
+    legacy.destroy();
+    const previous = {version: 1, ledger: {[monthKey(Date.now())]: 12}, city: '110101', lastProvider: AMAP};
+    legacy.file.replace_contents(new TextEncoder().encode(JSON.stringify(previous)), null, false,
+        Gio.FileCreateFlags.PRIVATE, null);
+    const migrated = makeService('legacy');
+    check(summary().slice(2).join() === '12,0,0,12', 'migration changed or assigned legacy usage');
+    await migrated.refresh('startup');
+    check(summary().slice(2).join() === '14,2,0,12', 'new usage was not tracked after migration');
 
     const corruptDirectory = `${root}/corrupt`;
     GLib.mkdir_with_parents(corruptDirectory, 0o700);

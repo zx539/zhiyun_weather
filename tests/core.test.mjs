@@ -66,7 +66,7 @@ test('two requests are reserved durably before dispatch, spaced, and counted wit
     assert.deepEqual(calls.map(call => call.reserved), [1, 2]);
     assert.ok(calls[1].at - calls[0].at >= 1000);
     assert.equal(engine.usage(), 2);
-    assert.equal(saves[0].ledger['2026-10'], 1);
+    assert.equal(saves[0].ledger['2026-10'].amap, 1);
     assert.ok(!JSON.stringify(saves).includes('test-credential'));
     assert.equal(await engine.refresh(), false);
     assert.equal(calls.length, 2);
@@ -149,17 +149,16 @@ test('disable discards pending responses and emits no follow-up request', async 
 });
 
 test('month counters persist independently and use the Shanghai month boundary', async () => {
-    const state = freshState();
-    state.ledger['2026-10'] = 4500;
+    const state = {...freshState(), version: 1, ledger: {'2026-10': 4500}};
     const h = harness({state});
     await h.engine.refresh('scheduled');
     assert.equal(h.calls.length, 0);
     h.advance(Date.parse('2026-11-01T00:00:00+08:00') - NOW);
     await h.engine.refresh('scheduled');
     assert.equal(h.engine.usage(), 2);
-    assert.equal(h.engine.state.ledger['2026-10'], 4500);
+    assert.equal(h.engine.state.ledger['2026-10'].unassigned, 4500);
     const restored = readState(h.saves.at(-1));
-    assert.equal(restored.ledger['2026-11'], 2);
+    assert.equal(restored.ledger['2026-11'].amap, 2);
     assert.equal(monthKey(Date.parse('2026-10-31T16:00:00Z')), '2026-11');
 });
 
@@ -276,4 +275,48 @@ test('parses Tencent timestamps, four days, and weather data for the requested a
     assert.deepEqual(forecast.casts.map(day => day.week), ['2', '3', '4', '5']);
     assert.equal(forecast.casts[3].nightpower, '微风');
     assert.throws(() => parseWeather(tencentResponse('live'), 'live', '310101', TENCENT), /adcode/);
+});
+
+test('tracks high-level monthly consumption separately from Tencent daily usage across Beijing midnight', async () => {
+    const h = harness({lookupKey: async provider => `test-only-${provider}`});
+    h.advance(Date.parse('2026-10-30T15:59:57.500Z') - NOW);
+    await h.engine.refresh('startup'); // Amap ran both requests on October 30.
+    h.advance(500);
+    await h.engine.refresh('scheduled'); // Tencent live reserved before midnight; forecast after.
+    assert.deepEqual(h.engine.usageSummary(), {month: '2026-10', day: '2026-10-31', count: 4, amap: 2, tencent: 1, unassigned: 0});
+    const restored = readState(h.saves.at(-1));
+    assert.deepEqual(restored.ledger['2026-10'].tencentByDay, {'30': 1, '31': 1});
+    h.advance(24 * HOUR);
+    assert.deepEqual(h.engine.usageSummary(), {month: '2026-11', day: '2026-11-01', count: 0, amap: 0, tencent: 0, unassigned: 0});
+});
+
+test('old totals count toward the monthly budget without being assigned to either provider', async () => {
+    const state = {...freshState(), version: 1, ledger: {'2026-10': 7000}};
+    const h = harness({state, budget: 7001});
+    await h.engine.refresh();
+    assert.deepEqual(h.engine.usageSummary(), {month: '2026-10', day: '2026-10-20', count: 7001, amap: 1, tencent: 0, unassigned: 7000});
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.engine.budgetReached(), true);
+    h.engine.configure(CITY, 0);
+    await h.engine.refresh('scheduled');
+    assert.equal(h.engine.usage(), 7003);
+    assert.equal(h.engine.budgetReached(), false);
+});
+
+test('reported provider allowances do not impose an extra hard cap', async () => {
+    const state = freshState();
+    state.ledger['2026-10'] = {amap: 5000, tencentByDay: {'20': 6000}, unassigned: 0};
+    const h = harness({state, budget: 0, lookupKey: async provider => `test-only-${provider}`});
+    await h.engine.refresh('startup');
+    await h.engine.refresh('scheduled');
+    assert.equal(h.calls.length, 4);
+    assert.deepEqual(h.engine.usageSummary(), {month: '2026-10', day: '2026-10-20', count: 11004, amap: 5002, tencent: 6002, unassigned: 0});
+});
+
+test('damaged provider ledgers fail closed instead of resetting usage', () => {
+    const state = freshState();
+    state.ledger['2026-02'] = {amap: 1, tencentByDay: {'29': 1}, unassigned: 0};
+    assert.throws(() => readState(state), /额度/);
+    state.ledger['2026-02'] = {amap: Number.MAX_SAFE_INTEGER, tencentByDay: {'28': 1}, unassigned: 0};
+    assert.throws(() => readState(state), /额度/);
 });

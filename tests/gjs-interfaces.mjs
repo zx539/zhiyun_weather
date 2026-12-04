@@ -52,7 +52,7 @@ for (const name of ['sleet', 'hail', 'haze', 'dust', 'hot', 'cold']) {
 const root = Gio.File.new_for_uri(import.meta.url).get_parent().get_parent();
 const theme = new St.Theme();
 theme.load_stylesheet(root.get_child('stylesheet.css'));
-const engine = {city: CITY, budget: 4500, usage: () => 0, state: {
+const engine = {city: CITY, budget: 4500, usageSummary: () => ({count: 0, amap: 0, tencent: 0}), state: {
     live: {value: parseWeather(liveResponse(), 'live', CITY), fetchedAt: NOW}, errors: {},
 }};
 for (const {weather, kind} of WEATHER_CASES) {

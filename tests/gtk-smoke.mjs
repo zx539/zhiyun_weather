@@ -3,6 +3,7 @@ import Adw from 'gi://Adw';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk?version=4.0';
+import {chinaDate} from '../lib/budget.mjs';
 import {AMAP, TENCENT} from '../lib/providers.mjs';
 import {fillPreferencesWindow} from '../lib/preferences.js';
 
@@ -145,16 +146,27 @@ app.connect('activate', () => {
                 tencentResult.emit('clicked');
                 check(city.text === '110108' && settings.get_string('city') === '110108', 'Tencent location selection failed');
                 const interval = widgets.find(w => w instanceof Adw.SpinRow && w.title === '自动刷新间隔');
-                const budget = widgets.find(w => w instanceof Adw.SpinRow && w.title === '自然月本地请求预算');
-                const quota = widgets.find(w => w instanceof Adw.ActionRow && w.title === '腾讯天气个人开发者免费配额');
-                const sourceLink = quota && descendants(quota).find(w => w instanceof Gtk.LinkButton);
-                check(quota?.subtitle.includes('6,000') && sourceLink?.uri === 'https://lbs.qq.com/dev/console/quotaImprove',
-                    'Tencent daily quota or official reference is missing');
+                const budget = widgets.find(w => w instanceof Adw.SpinRow && w.title === '自然月总体预算');
+                const amap = widgets.find(w => w instanceof Adw.ActionRow && w.title === '高德天气 · 本月');
+                const tencent = widgets.find(w => w instanceof Adw.ActionRow && w.title === '腾讯天气 · 今日');
+                const usage = widgets.find(w => w instanceof Adw.ActionRow && w.title === '自然月总消耗（两家合计）');
+                const sourceLink = tencent && descendants(tencent).find(w => w instanceof Gtk.LinkButton);
+                check(sourceLink?.uri === 'https://lbs.qq.com/dev/console/quotaImprove', 'Tencent official reference missing');
+                const day = chinaDate(Date.now());
+                const month = day.slice(0, 7);
+                settings.set_value('usage-summary', new GLib.Variant('(ssxxxx)', [month, day, 100, 15, 23, 5]));
+                check(amap?.subtitle.includes('已用 15 · 预计剩余 4,985') && amap.subtitle.includes('总额 5,000'), 'Amap quota breakdown missing');
+                check(tencent?.subtitle.includes('已用 23 · 预计剩余 5,977') && tencent.subtitle.includes('总额 6,000'), 'Tencent quota breakdown missing');
+                check(usage?.subtitle.includes('已用 100') && usage.subtitle.includes('旧版未归属 5'), 'monthly usage or migration note missing');
+                settings.set_value('usage-summary', new GLib.Variant('(ssxxxx)', [month, '2000-01-01', 100, 15, 23, 5]));
+                check(tencent.subtitle.includes('已用 0') && usage.subtitle.includes('已用 100'), 'day rollover lost the whole monthly total');
                 check(interval.value === 30 && budget.value === 4500, 'settings defaults not bound');
                 interval.value = 60;
-                budget.value = 4000;
+                budget.value = 20000;
                 check(settings.get_int('refresh-minutes') === 60, 'interval binding failed');
-                check(settings.get_int('monthly-budget') === 4000, 'budget binding failed');
+                check(settings.get_int('monthly-budget') === 20000, 'budget above 5,000 not accepted');
+                budget.value = 0;
+                check(settings.get_int('monthly-budget') === 0 && usage.subtitle.includes('不限额'), 'unlimited budget not reflected');
                 print('GTK preferences smoke passed: address search/selection, manual adcode validation, credential modes, simulated save/delete and settings bindings.');
             } catch (error) { failure = error; } finally { window.close(); app.quit(); }
         })();

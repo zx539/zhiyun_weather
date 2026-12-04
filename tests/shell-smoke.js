@@ -54,6 +54,11 @@ export default class DesktopSmoke extends RationalWeather {
             this._render();
             check(this._temperature.text === '18°', 'panel temperature not rendered');
             check(texts(this._details).includes('四天预报'), 'forecast details missing');
+            check(texts(this._details).some(t => t.includes('高德本月：总额 5,000')) &&
+                texts(this._details).some(t => t.includes('腾讯今日：总额 6,000')), 'provider quotas missing in weather details');
+            this._settings.set_int('monthly-budget', 0);
+            check(this._refreshItem.sensitive && texts(this._details).some(t => t.includes('不限额')),
+                'unlimited budget disabled manual refresh or was not displayed');
             check(texts(this._calendarBox).some(t => t.includes('18°')), 'calendar temperature missing');
             check(this._scene?.appearance.kind === 'clear', 'weather background missing');
             check(!this._scene.animating, 'background animated while menu was closed');
@@ -100,7 +105,7 @@ export default class DesktopSmoke extends RationalWeather {
             super.disable();
             check(original.get_parent() === parent, 'repeated enable/disable failed');
             result = {passed: true, checks: ['empty state', 'current weather', 'four-day forecast',
-                'calendar replacement', 'menu opens without requests', 'stale state', 'GTK settings and address search', 'lock screen hides controls',
+                'calendar replacement', 'provider quotas and unlimited budget', 'menu opens without requests', 'stale state', 'GTK settings and address search', 'lock screen hides controls',
                 'all weather backgrounds', 'background stop/cleanup', 'calendar restore', 'repeated enable/disable']};
         } catch (error) {
             result = {passed: false, error: `${error.message}\n${error.stack}`};

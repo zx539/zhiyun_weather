@@ -98,7 +98,7 @@ export default class RationalWeather extends Extension {
         setWeatherIcon(this._icon, data.panelIcon);
         this._panel.style_class = `rw-panel rw-panel--${data.appearance.className}`;
         this._indicator.accessible_name = `知云天气 ${data.city} ${data.panelTemp} ${data.message}`;
-        this._refreshItem.setSensitive(!data.busy && !this._service.fatal && data.count < data.budget);
+        this._refreshItem.setSensitive(!data.busy && !this._service.fatal && !data.stoppedByBudget);
         this._refreshItem.label.text = data.busy ? '正在更新…' : '刷新天气';
         this._scene?.destroy();
         this._scene = paintDetails(this._details, data);
