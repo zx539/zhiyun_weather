@@ -168,6 +168,19 @@ try {
 
     check(summary().slice(2).join() === '4,2,2,0', 'dual usage not mirrored separately');
 
+    const cooling = makeService('cooling');
+    cooling.twin = true;
+    cooling.engine.state.lastProvider = AMAP;
+    cooling.engine.state.tencentNextAt = Date.now() + MINUTE;
+    const waiting = cooling.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+    check(cooling.waits.size === 1 && cooling.engine.displayMessage.includes('冷却'), 'Tencent cooldown missing');
+    cooling._setSuspended(true);
+    await waiting;
+    check(!cooling.calls && !cooling.waits.size && !cooling.engine.busy, 'cancelled Tencent wait leaked work');
+    check(cooling.engine.usage() === 0 && !cooling.engine.state.lastManual, 'cancelled wait consumed quota or manual turn');
+
     const legacy = makeService('legacy');
     legacy.destroy();
     const previous = {version: 1, ledger: {[monthKey(Date.now())]: 12}, city: '110101', lastProvider: AMAP};

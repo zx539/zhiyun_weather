@@ -249,6 +249,54 @@ test('Tencent-only mode skips an inaccessible Amap key without spending quota on
     assert.equal(h.engine.usage(), 4);
 });
 
+const tencentOnly = async provider => provider === TENCENT ? 'dummy' : null;
+
+test('Tencent waits after each response, including slow requests, consecutive rounds and restarts', async () => {
+    const h = harness({lookupKey: tencentOnly, fetch: kind => {
+        h.advance(3000);
+        return tencentResponse(kind);
+    }});
+    await h.engine.refresh('startup');
+    await h.engine.refresh('manual');
+    assert.deepEqual(h.calls.map(call => call.at - NOW), [0, 8000, 16000, 24000]);
+    const restored = harness({state: h.saves.at(-1), lookupKey: tencentOnly});
+    restored.advance(28000);
+    await restored.engine.refresh('startup');
+    assert.equal(restored.calls[0].at - NOW, 32000);
+});
+
+test('Tencent rate limits stop the round, preserve cache and defer the next Tencent request', async () => {
+    for (const response of [{status: 120}, {status: '120'}, {status: 600, message: '请求间隔时间太短 dummy'}]) {
+        const h = harness({lookupKey: tencentOnly, fetch: () => response});
+        h.engine.state.forecast = {value: parseWeather(forecastResponse(), 'forecast', CITY), fetchedAt: NOW, provider: AMAP};
+        const cached = h.engine.state.forecast;
+        assert.equal(await h.engine.refresh('startup'), false);
+        assert.equal(h.calls.length, 1);
+        assert.equal(h.engine.usage(), 1);
+        assert.equal(h.engine.state.forecast, cached);
+        assert.match(h.engine.state.errors.live, /速率超限/);
+        assert.doesNotMatch(JSON.stringify(h.saves), /dummy/);
+        const restored = harness({state: h.saves.at(-1), lookupKey: tencentOnly});
+        restored.advance(10000);
+        assert.equal(await restored.engine.refresh('startup'), true);
+        assert.equal(restored.calls[0].at, NOW + MINUTE);
+        assert.equal(restored.engine.usage(), 3);
+        assert.equal(restored.engine.state.failures, 0);
+    }
+});
+
+test('Tencent HTTP 429 on forecast does not delay Amap or lose the Tencent cooldown', async () => {
+    const h = harness({lookupKey: async provider => provider, fetch: (kind, city, key, provider) => {
+        if (provider === AMAP) return kind === 'live' ? liveResponse() : forecastResponse();
+        if (kind === 'forecast') throw Object.assign(new Error('HTTP 429'), {httpStatus: 429});
+        return tencentResponse(kind);
+    }, state: {...freshState(), lastProvider: AMAP}});
+    await h.engine.refresh('startup');
+    await h.engine.refresh('scheduled');
+    await h.engine.refresh('resume');
+    assert.deepEqual(h.calls.map(call => call.at - NOW), [0, 5000, 6000, 7000, 65000, 70000]);
+});
+
 test('failed Tencent requests consume their turn, keep earlier data and never query Amap in the same round', async () => {
     const h = harness({lookupKey: async provider => `test-only-${provider}`, fetch: (kind, city, _key, provider) => {
         if (provider === TENCENT && kind === 'forecast') return {status: 121, message: 'do not display'};
